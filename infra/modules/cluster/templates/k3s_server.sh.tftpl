@@ -1,0 +1,47 @@
+#!/bin/bash
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+
+apt-get update -y
+apt-get install -y curl ca-certificates unzip
+curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o /tmp/awscli.zip
+unzip -q /tmp/awscli.zip -d /tmp
+/tmp/aws/install
+
+getsec() { aws secretsmanager get-secret-value --region ${region} --secret-id "${prefix}/$1" --query SecretString --output text; }
+
+IMDS=$(curl -s -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 60")
+AZ=$(curl -s -H "X-aws-ec2-metadata-token: $IMDS" http://169.254.169.254/latest/meta-data/placement/availability-zone)
+
+TOKEN=$(getsec k3s-token)
+curl -sfL https://get.k3s.io | K3S_TOKEN="$TOKEN" INSTALL_K3S_EXEC="server --disable traefik --tls-san ${server_ip} --node-label topology.kubernetes.io/zone=$AZ" sh -
+
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+until kubectl get nodes >/dev/null 2>&1; do sleep 5; done
+
+kubectl create namespace app --dry-run=client -o yaml | kubectl apply -f -
+
+SECRET_KEY=$(getsec secret-key)
+DBPW=$(getsec db-app-rw)
+CHPW=$(getsec clickhouse)
+kubectl -n app create secret generic app-secrets \
+  --from-literal=SECRET_KEY="$SECRET_KEY" \
+  --from-literal=DB_PASSWORD="$DBPW" \
+  --from-literal=CLICKHOUSE_URL="clickhouse://default:$CHPW@${ch_ip}:8123/analytics" \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+# Токен ECR живёт 12 часов: обновляем каждые 6
+cat > /usr/local/bin/ecr-refresh.sh <<'EOT'
+#!/bin/bash
+export PATH=$PATH:/usr/local/bin KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+kubectl -n app create secret docker-registry ecr \
+  --docker-server=${registry} --docker-username=AWS \
+  --docker-password="$(aws ecr get-login-password --region ${region})" \
+  --dry-run=client -o yaml | kubectl apply -f -
+EOT
+chmod +x /usr/local/bin/ecr-refresh.sh
+/usr/local/bin/ecr-refresh.sh
+echo "0 */6 * * * root /usr/local/bin/ecr-refresh.sh >> /var/log/ecr-refresh.log 2>&1" > /etc/cron.d/ecr-refresh
+chmod 644 /etc/cron.d/ecr-refresh
+
+touch /var/log/bootstrap-done

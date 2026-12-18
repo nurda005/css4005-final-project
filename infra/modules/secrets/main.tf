@@ -8,7 +8,7 @@ terraform {
 variable "prefix" { type = string }
 
 locals {
-  names = toset(["db-admin", "db-app-rw", "db-app-ro", "db-replication", "clickhouse", "secret-key"])
+  names = toset(["db-admin", "db-app-rw", "db-app-ro", "db-replication", "clickhouse", "secret-key", "k3s-token"])
 }
 
 resource "random_password" "this" {

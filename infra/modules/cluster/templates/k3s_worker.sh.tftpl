@@ -1,0 +1,19 @@
+#!/bin/bash
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+
+apt-get update -y
+apt-get install -y curl ca-certificates unzip
+curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o /tmp/awscli.zip
+unzip -q /tmp/awscli.zip -d /tmp
+/tmp/aws/install
+
+TOKEN=$(aws secretsmanager get-secret-value --region ${region} --secret-id "${prefix}/k3s-token" --query SecretString --output text)
+
+IMDS=$(curl -s -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 60")
+AZ=$(curl -s -H "X-aws-ec2-metadata-token: $IMDS" http://169.254.169.254/latest/meta-data/placement/availability-zone)
+
+until curl -sk https://${server_ip}:6443/ping >/dev/null 2>&1; do sleep 10; done
+curl -sfL https://get.k3s.io | K3S_URL=https://${server_ip}:6443 K3S_TOKEN="$TOKEN" INSTALL_K3S_EXEC="agent --node-label topology.kubernetes.io/zone=$AZ" sh -
+
+touch /var/log/bootstrap-done

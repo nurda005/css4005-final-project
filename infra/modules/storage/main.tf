@@ -63,9 +63,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "this" {
   }
 
   rule {
-    id     = "attachments-tiering"
+    id     = "items-tiering"
     status = "Enabled"
-    filter { prefix = "attachments/" }
+    filter { prefix = "items/" }
     transition {
       days          = 30
       storage_class = "STANDARD_IA"
