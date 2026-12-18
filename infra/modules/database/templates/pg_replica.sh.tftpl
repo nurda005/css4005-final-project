@@ -1,0 +1,41 @@
+#!/bin/bash
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+
+apt-get update -y
+apt-get install -y curl ca-certificates unzip gnupg
+curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o /tmp/awscli.zip
+unzip -q /tmp/awscli.zip -d /tmp
+/tmp/aws/install
+
+REPL=$(aws secretsmanager get-secret-value --region ${region} --secret-id "${prefix}/db-replication" --query SecretString --output text)
+
+install -d /usr/share/postgresql-common/pgdg
+curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" > /etc/apt/sources.list.d/pgdg.list
+apt-get update -y
+apt-get install -y postgresql-16 postgresql-16-credcheck
+
+systemctl stop postgresql@16-main
+
+cat > /etc/postgresql/16/main/conf.d/90-project.conf <<'EOT'
+listen_addresses = '*'
+hot_standby = on
+password_encryption = scram-sha-256
+shared_preload_libraries = 'credcheck'
+credcheck.password_min_length = 14
+credcheck.password_min_special = 1
+credcheck.password_min_upper = 1
+credcheck.password_min_lower = 1
+credcheck.password_min_digit = 1
+EOT
+echo "host all all ${app_cidr} scram-sha-256" >> /etc/postgresql/16/main/pg_hba.conf
+
+bb() {
+  find /var/lib/postgresql/16/main -mindepth 1 -delete
+  su postgres -c "PGPASSWORD='$REPL' pg_basebackup -h ${primary_ip} -U replicator -D /var/lib/postgresql/16/main -R -X stream"
+}
+until bb; do sleep 20; done
+
+systemctl start postgresql@16-main
+touch /var/log/bootstrap-done

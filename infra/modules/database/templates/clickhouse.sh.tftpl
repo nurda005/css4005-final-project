@@ -1,0 +1,36 @@
+#!/bin/bash
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+
+apt-get update -y
+apt-get install -y curl ca-certificates unzip gnupg apt-transport-https
+curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o /tmp/awscli.zip
+unzip -q /tmp/awscli.zip -d /tmp
+/tmp/aws/install
+
+PW=$(aws secretsmanager get-secret-value --region ${region} --secret-id "${prefix}/clickhouse" --query SecretString --output text)
+HASH=$(echo -n "$PW" | sha256sum | cut -d' ' -f1)
+
+curl -fsSL https://packages.clickhouse.com/rpm/lts/repodata/repomd.xml.key | gpg --dearmor -o /usr/share/keyrings/clickhouse-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/clickhouse-keyring.gpg] https://packages.clickhouse.com/deb stable main" > /etc/apt/sources.list.d/clickhouse.list
+apt-get update -y
+apt-get install -y clickhouse-server clickhouse-client
+
+cat > /etc/clickhouse-server/config.d/listen.xml <<EOT
+<clickhouse><listen_host>0.0.0.0</listen_host></clickhouse>
+EOT
+cat > /etc/clickhouse-server/users.d/default-user.xml <<EOT
+<clickhouse><users><default>
+  <password remove="remove"/>
+  <password_sha256_hex>$HASH</password_sha256_hex>
+  <networks replace="replace"><ip>${vpc_cidr}</ip><ip>127.0.0.1</ip></networks>
+</default></users></clickhouse>
+EOT
+
+systemctl enable clickhouse-server
+systemctl restart clickhouse-server
+until clickhouse-client --password "$PW" -q "SELECT 1" >/dev/null 2>&1; do sleep 3; done
+clickhouse-client --password "$PW" -q "CREATE DATABASE IF NOT EXISTS analytics"
+clickhouse-client --password "$PW" -q "CREATE TABLE IF NOT EXISTS analytics.lecture_views (ts DateTime, lecture_id UInt32, user_id UInt32) ENGINE = MergeTree ORDER BY ts"
+
+touch /var/log/bootstrap-done

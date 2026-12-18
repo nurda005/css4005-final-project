@@ -1,0 +1,70 @@
+#!/bin/bash
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+
+apt-get update -y
+apt-get install -y curl ca-certificates unzip gnupg
+curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o /tmp/awscli.zip
+unzip -q /tmp/awscli.zip -d /tmp
+/tmp/aws/install
+
+getsec() { aws secretsmanager get-secret-value --region ${region} --secret-id "${prefix}/$1" --query SecretString --output text; }
+ADMIN=$(getsec db-admin)
+REPL=$(getsec db-replication)
+RW=$(getsec db-app-rw)
+RO=$(getsec db-app-ro)
+
+install -d /usr/share/postgresql-common/pgdg
+curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" > /etc/apt/sources.list.d/pgdg.list
+apt-get update -y
+apt-get install -y postgresql-16 postgresql-16-credcheck
+
+cat > /etc/postgresql/16/main/conf.d/90-project.conf <<'EOT'
+listen_addresses = '*'
+wal_level = replica
+max_wal_senders = 10
+wal_keep_size = 512MB
+hot_standby = on
+password_encryption = scram-sha-256
+shared_preload_libraries = 'credcheck'
+credcheck.password_min_length = 14
+credcheck.password_min_special = 1
+credcheck.password_min_upper = 1
+credcheck.password_min_lower = 1
+credcheck.password_min_digit = 1
+EOT
+
+echo "host replication replicator ${db_cidr} scram-sha-256" >> /etc/postgresql/16/main/pg_hba.conf
+echo "host all all ${app_cidr} scram-sha-256" >> /etc/postgresql/16/main/pg_hba.conf
+
+systemctl restart postgresql@16-main
+until pg_isready -q; do sleep 2; done
+
+su postgres -c "psql -v ON_ERROR_STOP=1" <<SQL
+ALTER ROLE postgres PASSWORD '$ADMIN';
+CREATE ROLE replicator REPLICATION LOGIN PASSWORD '$REPL' CONNECTION LIMIT 5;
+CREATE ROLE app_rw LOGIN PASSWORD '$RW' CONNECTION LIMIT 50;
+CREATE ROLE app_ro LOGIN PASSWORD '$RO' CONNECTION LIMIT 20;
+CREATE DATABASE app OWNER app_rw;
+SQL
+
+su postgres -c "psql -d app -v ON_ERROR_STOP=1" <<SQL
+CREATE TABLE test_lectures (id serial PRIMARY KEY, title text, speaker text, held_on date);
+INSERT INTO test_lectures(title, speaker, held_on)
+SELECT 'Guest lecture ' || g, 'Speaker ' || (g % 200), date '2026-01-01' + (g % 300)
+FROM generate_series(1, 10000) g;
+SQL
+
+cat > /usr/local/bin/pg_backup.sh <<'EOT'
+#!/bin/bash
+set -euo pipefail
+export PATH=$PATH:/usr/local/bin
+n=app-$(date -u +%Y%m%dT%H%M%SZ).dump
+su postgres -c "pg_dump -Fc app" | aws s3 cp - s3://${bucket}/backups/postgres/$n --region ${region}
+EOT
+chmod +x /usr/local/bin/pg_backup.sh
+echo "*/15 * * * * root /usr/local/bin/pg_backup.sh >> /var/log/pg_backup.log 2>&1" > /etc/cron.d/pg-backup
+chmod 644 /etc/cron.d/pg-backup
+
+touch /var/log/bootstrap-done
