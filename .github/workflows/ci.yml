@@ -40,8 +40,11 @@ jobs:
         run: pip install pip-audit && pip-audit -r requirements.txt
       - name: Secret scan
         run: |
+          set -euo pipefail
           mkdir -p /tmp/gitleaks-bin
-          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz | tar -xz -C /tmp/gitleaks-bin
+          curl --retry 3 --proto '=https' --tlsv1.2 -sSfL \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz \
+            | tar -xz -C /tmp/gitleaks-bin
           /tmp/gitleaks-bin/gitleaks detect --source . --redact --exit-code=2 --report-format=sarif --report-path=results.sarif --log-level=debug
 
   build:
