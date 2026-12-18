@@ -4,3 +4,4 @@
 crash.log
 *.pem
 .env
+infra/local.auto.tfvars

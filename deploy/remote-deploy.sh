@@ -14,6 +14,14 @@ aws s3 cp s3://$BUCKET/deploy/k8s /tmp/k8s --recursive --region $REGION --only-s
 /usr/local/bin/ecr-refresh.sh
 sed -i "s#IMAGE_PLACEHOLDER#$REGISTRY/$PREFIX-app:$TAG#; s#VERSION_PLACEHOLDER#$TAG#" /tmp/k8s/*.yaml
 kubectl apply -f /tmp/k8s
-kubectl -n app rollout status deployment/guest-lectures --timeout=300s
+
+if ! kubectl -n app rollout status deployment/guest-lectures --timeout=180s; then
+  echo "ROLLOUT FAILED: rolling back to the previous version"
+  kubectl -n app rollout undo deployment/guest-lectures
+  kubectl -n app rollout status deployment/guest-lectures --timeout=180s || true
+  kubectl -n app get pods -o wide
+  exit 1
+fi
+
 kubectl -n app get pods -o wide
 kubectl -n app get hpa

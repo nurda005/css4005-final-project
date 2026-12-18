@@ -76,3 +76,28 @@ module "cluster" {
 
 output "alb_dns" { value = module.lb.alb_dns }
 output "ecr_repo" { value = module.cluster.ecr_repo }
+
+variable "alert_email" { type = string }
+
+module "monitoring" {
+  source         = "./modules/monitoring"
+  prefix         = var.prefix
+  region         = var.region
+  asg_name       = module.cluster.asg_name
+  alb_arn_suffix = module.lb.alb_arn_suffix
+  tg_arn_suffix  = module.lb.tg_arn_suffix
+  alert_email    = var.alert_email
+}
+
+variable "github_repo" { type = string }
+
+module "cicd" {
+  source      = "./modules/cicd"
+  prefix      = var.prefix
+  region      = var.region
+  github_repo = var.github_repo
+  bucket      = module.storage.bucket
+  server_id   = module.cluster.server_id
+}
+
+output "github_role_arn" { value = module.cicd.role_arn }
